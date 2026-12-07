@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Extract: site inspections (1 page smoke test)",
+      "type": "debugpy", "request": "launch",
+      "program": "${workspaceFolder}/src/zoho_pipeline/extract.py",
+      "args": ["--full", "--only", "site_inspections", "--max-pages", "1"],
+      "envFile": "${workspaceFolder}/.env", "console": "integratedTerminal"
+    },
+    {
+      "name": "Extract: full",
+      "type": "debugpy", "request": "launch",
+      "program": "${workspaceFolder}/src/zoho_pipeline/extract.py",
+      "args": ["--full"],
+      "envFile": "${workspaceFolder}/.env", "console": "integratedTerminal"
+    },
+    {
+      "name": "Load to Snowflake bronze",
+      "type": "debugpy", "request": "launch",
+      "program": "${workspaceFolder}/src/zoho_pipeline/load.py",
+      "envFile": "${workspaceFolder}/.env", "console": "integratedTerminal"
+    }
+  ]
+}
