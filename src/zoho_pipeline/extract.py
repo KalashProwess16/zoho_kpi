@@ -14,6 +14,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+from dotenv import load_dotenv
+
+load_dotenv()  # reads .env from the current folder
 
 API = "https://www.zohoapis.com"
 TOKEN_URL = "https://accounts.zoho.com/oauth/v2/token"

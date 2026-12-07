@@ -7,6 +7,9 @@ Usage: python snowflake_load.py [bronze_dir]
 import os, sys
 from pathlib import Path
 import snowflake.connector
+from dotenv import load_dotenv
+
+load_dotenv()  # reads .env from the current folder
 
 TABLES = {"site_inspections": "ZOHO_SITE_INSPECTIONS", "locations": "ZOHO_LOCATIONS", "users": "ZOHO_USERS"}
 FORMS = {"site_inspections": "Site_Inspection", "locations": "Location_Master", "users": "Users"}
