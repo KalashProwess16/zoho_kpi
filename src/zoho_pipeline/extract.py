@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import requests
 from dotenv import load_dotenv
 
-load_dotenv()  # reads .env from the current folder
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")   # project .env, wherever the script is started from
 
 API = "https://www.zohoapis.com"
 TOKEN_URL = "https://accounts.zoho.com/oauth/v2/token"
@@ -143,6 +143,8 @@ def main():
                 for f in z.fields(form)]
         write_jsonl(out / f"{name}_field_defs" / f"{stamp}.jsonl", defs)
 
+        missing = {"ID": 0, "Added_Time": 0, "Modified_Time": 0}   # the client asked to be told if these are absent
+
         def rows():
             for rec in z.records(report, criteria, a.max_pages):
                 for d in drop:
@@ -150,14 +152,16 @@ def main():
                 for d in dt_fields:
                     if d in rec:
                         rec[d + "_utc"] = to_utc(rec[d])
+                for k in missing:
+                    missing[k] += k not in rec
                 rec["_ingested_at"], rec["_source_report"] = run.isoformat(), report
                 yield rec
 
         n = write_jsonl(out / name / f"{stamp}.jsonl", rows())
         print(f"{name}: {n} records, {len(defs)} field defs")
-        if n and "ID" not in next(iter(
-                json.loads(l) for l in (out / name / f"{stamp}.jsonl").open(encoding='utf-8'))):
-            print(f"  WARNING: ID missing from {report} - ask client to add it")
+        for k, c in missing.items():
+            if n and c:
+                print(f"  WARNING: {k} missing from {c} of {n} records in {report} - ask client to add it to the report")
 
 
 if __name__ == "__main__":
