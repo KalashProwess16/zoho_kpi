@@ -4,8 +4,10 @@ Per source: PUT files -> COPY raw JSON into a temp table -> MERGE into the bronz
 Re-running is safe: existing IDs are updated, new IDs inserted. Silver (sql/02_silver.sql) is rebuilt from bronze.
 
 Env (defaults in code): SF_ACCOUNT, SF_USER, SF_ROLE, SF_WAREHOUSE, SF_DATABASE, SF_SCHEMA.
-Auth: SF_TOKEN (programmatic access token), else SF_PASSWORD, else browser SSO (externalbrowser).
-Usage: python load.py [run_dir] [--no-silver]
+Auth (first match wins): SF_PRIVATE_KEY (PEM text) or SF_PRIVATE_KEY_PATH (key-pair, for unattended runs),
+SF_TOKEN (programmatic access token), SF_PASSWORD, else browser SSO (externalbrowser, interactive only).
+Usage: python load.py [run_dir] [--no-silver] [--prune]
+  --prune  full refresh: after loading, delete bronze rows that were not in this run (removed in Zoho).
 """
 import os, re, sys
 from pathlib import Path
@@ -25,7 +27,15 @@ def connect():
     kw = dict(account=E("SF_ACCOUNT", "ZFWHITR-MC64001"), user=E("SF_USER", "KALASH.SHAH"),
               role=E("SF_ROLE", "DATA_ENGINEER"), warehouse=E("SF_WAREHOUSE", "WH_DATA_ENGINEER"),
               database=E("SF_DATABASE", "METRO_BRONZE_DB"), schema=E("SF_SCHEMA", "ZOHO_DESK"))
-    if E("SF_TOKEN"):
+    if E("SF_PRIVATE_KEY") or E("SF_PRIVATE_KEY_PATH"):
+        from cryptography.hazmat.primitives import serialization
+        pem = E("SF_PRIVATE_KEY") or Path(E("SF_PRIVATE_KEY_PATH")).read_text()
+        pem = pem.replace("\\n", "\n").encode()   # tolerate keys stored with literal \n
+        pw = E("SF_PRIVATE_KEY_PASSPHRASE")
+        key = serialization.load_pem_private_key(pem, password=pw.encode() if pw else None)
+        kw["private_key"] = key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption())
+    elif E("SF_TOKEN"):
         kw.update(authenticator="PROGRAMMATIC_ACCESS_TOKEN", token=E("SF_TOKEN"))
     elif E("SF_PASSWORD"):
         kw["password"] = E("SF_PASSWORD")
@@ -34,7 +44,7 @@ def connect():
     return snowflake.connector.connect(**kw)
 
 
-def load_bronze(cur, run_dir):
+def load_bronze(cur, run_dir, prune=False):
     def put(folder, stage):
         cur.execute(f"REMOVE {stage}")   # stage holds only this run's files
         # quotes needed: the project path may contain spaces
@@ -48,6 +58,8 @@ def load_bronze(cur, run_dir):
             continue
         stage, tmp = f"@STG_ZOHO/{name}/", f"{table}_TMP"
         put(d, stage)
+        cur.execute("SELECT SYSDATE()")
+        started = cur.fetchone()[0]
         cur.execute(f"CREATE OR REPLACE TEMPORARY TABLE {tmp} LIKE {table}")
         cur.execute(f"""
             COPY INTO {tmp} ({COLS})
@@ -65,6 +77,9 @@ def load_bronze(cur, run_dir):
                  VALUES (s.ID, s.MODIFIED_TIME_UTC, s.RAW, s._SOURCE_REPORT, s._SOURCE_FILE)""")
         ins, upd = cur.fetchone()
         print(f"bronze {table}: {ins} inserted, {upd} updated")
+        if prune and ins + upd > 0:   # full refresh: rows not touched by this run no longer exist in Zoho
+            cur.execute(f"DELETE FROM {table} WHERE _INGESTED_AT < %s", (started,))
+            print(f"bronze {table}: {cur.fetchone()[0]} removed (no longer in Zoho)")
         cur.execute(f"REMOVE {stage}")
 
         fd = run_dir / f"{name}_field_defs"
@@ -95,7 +110,7 @@ if __name__ == "__main__":
     cur = con.cursor()
     cur.execute("SELECT CURRENT_ROLE(), CURRENT_DATABASE(), CURRENT_SCHEMA()")
     print("Connected as:", cur.fetchone())
-    load_bronze(cur, Path(args[0]) if args else ROOT / "bronze")
+    load_bronze(cur, Path(args[0]) if args else ROOT / "bronze", prune="--prune" in sys.argv)
     if "--no-silver" not in sys.argv:
         refresh_silver(cur)
     con.close()

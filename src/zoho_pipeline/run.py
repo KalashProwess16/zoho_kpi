@@ -16,6 +16,7 @@ if "--since" not in extra and "--full" not in extra:
     extra.append("--full")
 
 subprocess.run([sys.executable, str(here / "extract.py"), "--out", str(run_dir), *extra], check=True)
-subprocess.run([sys.executable, str(here / "load.py"), str(run_dir)], check=True)
+full = "--since" not in extra and "--max-pages" not in extra and "--only" not in extra
+subprocess.run([sys.executable, str(here / "load.py"), str(run_dir), *(["--prune"] if full else [])], check=True)
 shutil.rmtree(run_dir)   # loaded successfully; remove the local copy
 print("Done.")
