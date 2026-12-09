@@ -23,7 +23,7 @@ COLS = "ID, MODIFIED_TIME_UTC, RAW, _SOURCE_REPORT, _SOURCE_FILE"
 
 
 def connect():
-    E = os.environ.get
+    E = lambda k, d=None: os.environ.get(k) or d   # empty values fall back to the default
     kw = dict(account=E("SF_ACCOUNT", "ZFWHITR-MC64001"), user=E("SF_USER", "KALASH.SHAH"),
               role=E("SF_ROLE", "DATA_ENGINEER"), warehouse=E("SF_WAREHOUSE", "WH_DATA_ENGINEER"),
               database=E("SF_DATABASE", "METRO_BRONZE_DB"), schema=E("SF_SCHEMA", "ZOHO_DESK"))
