@@ -68,9 +68,17 @@ SELECT s.ID,
                 s.RAW:Location_Ref_ID:display_value::STRING)        AS LOCATION_DISPLAY,
        COALESCE(s.RAW:Task_Record_ID:ID::STRING, s.RAW:"Task_Record_ID.ID"::STRING,
                 IFF(IS_OBJECT(s.RAW:Task_Record_ID), NULL, s.RAW:Task_Record_ID::STRING)) AS TASK_RECORD_ID,
-       TRY_TO_NUMBER(s.RAW:Actual_Score::STRING, 18, 4)             AS ACTUAL_SCORE,
-       TRY_TO_NUMBER(s.RAW:Expected_Score::STRING, 18, 4)           AS EXPECTED_SCORE,
-       TRY_TO_NUMBER(s.RAW:Deviation_percentage::STRING, 18, 4)     AS SCORE_PCT,
+       -- Scores are not in the report as fields; they come from Deviation_List, e.g. "Actual score: 379 | Expected score: 385".
+       -- If the client later adds Actual_Score / Expected_Score to the report, those fields are used instead.
+       COALESCE(TRY_TO_NUMBER(s.RAW:Actual_Score::STRING, 18, 4),
+                TRY_TO_NUMBER(REGEXP_SUBSTR(s.RAW:Deviation_List::STRING, 'Actual score:\\s*([0-9.]+)', 1, 1, 'ie', 1), 18, 4))   AS ACTUAL_SCORE,
+       COALESCE(TRY_TO_NUMBER(s.RAW:Expected_Score::STRING, 18, 4),
+                TRY_TO_NUMBER(REGEXP_SUBSTR(s.RAW:Deviation_List::STRING, 'Expected score:\\s*([0-9.]+)', 1, 1, 'ie', 1), 18, 4)) AS EXPECTED_SCORE,
+       -- Score % = actual / expected * 100 (e.g. 379 / 385 = 98.4416)
+       ROUND(100 * COALESCE(TRY_TO_NUMBER(s.RAW:Actual_Score::STRING, 18, 4),
+                            TRY_TO_NUMBER(REGEXP_SUBSTR(s.RAW:Deviation_List::STRING, 'Actual score:\\s*([0-9.]+)', 1, 1, 'ie', 1), 18, 4))
+             / NULLIF(COALESCE(TRY_TO_NUMBER(s.RAW:Expected_Score::STRING, 18, 4),
+                               TRY_TO_NUMBER(REGEXP_SUBSTR(s.RAW:Deviation_List::STRING, 'Expected score:\\s*([0-9.]+)', 1, 1, 'ie', 1), 18, 4)), 0), 4) AS SCORE_PCT,
        s.RAW:Discrepancy_Status::STRING                             AS DISCREPANCY_STATUS,
        TRY_TO_NUMBER(s.RAW:Deviations::STRING, 18, 0)               AS DEVIATIONS,
        s.RAW:Deviation_List::STRING                                 AS DEVIATION_LIST,
