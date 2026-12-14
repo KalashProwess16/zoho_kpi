@@ -46,3 +46,4 @@ jobs:
           NOTIFY_SUCCESS_TO: ${{ secrets.NOTIFY_SUCCESS_TO }}
           NOTIFY_FAILURE_TO: ${{ secrets.NOTIFY_FAILURE_TO }}
           NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}

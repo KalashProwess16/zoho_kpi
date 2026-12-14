@@ -7,6 +7,7 @@ Env:
   NOTIFY_SUCCESS_TO   comma-separated recipients for successful runs
   NOTIFY_FAILURE_TO   comma-separated recipients for failed runs
   NOTIFY_TO           fallback for either of the two above
+  NOTIFY_WEBHOOK_URL  optional Teams (Workflows) or Slack webhook; gets the same summary as a channel message
   RUN_URL             link to the GitHub Actions run (set by the workflow)
   JOB_STATUS          job status from the workflow (success / failure / cancelled)
   python notify.py --dry-run   prints the email instead of sending it
@@ -84,15 +85,32 @@ def recipients(ok):
     return [x.strip() for x in (r or E("NOTIFY_TO")).split(",") if x.strip()]
 
 
-def main():
-    s = load_summary()
-    subject, text, body = compose(s)
-    to = recipients(s["status"] == "success")
-    if "--dry-run" in sys.argv:
-        print("To:", to or "(none configured)", "\nSubject:", subject, "\n\n" + text)
+def send_webhook(subject, text):
+    """Post the same summary to a Teams (Workflows webhook) or Slack channel. Optional; needs NOTIFY_WEBHOOK_URL."""
+    import urllib.request
+    url = E("NOTIFY_WEBHOOK_URL")
+    if not url:
         return
+    if "slack.com" in url:
+        payload = {"text": subject + "\n" + text}
+    else:   # Microsoft Teams "Workflows" webhook: expects an Adaptive Card message
+        payload = {"type": "message", "attachments": [{
+            "contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None,
+            "content": {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4",
+                        "body": [{"type": "TextBlock", "text": subject, "weight": "Bolder", "wrap": True},
+                                 {"type": "TextBlock", "text": text.replace("\n", "\n\n"), "wrap": True}]}}]}
+    try:
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            print(f"Channel message posted (HTTP {r.status}): {subject}")
+    except Exception as e:   # never fail the data load because a message could not be posted
+        print(f"WARNING: channel message failed: {e}")
+
+
+def send_email(subject, text, body, to):
     if not (E("SMTP_HOST") and to):
-        print(f"Notification not sent: SMTP_HOST or recipients not configured. Subject would be: {subject}")
+        print(f"Email not sent: SMTP_HOST or recipients not configured. Subject would be: {subject}")
         return
     msg = EmailMessage()
     msg["Subject"], msg["From"], msg["To"] = subject, E("SMTP_FROM") or E("SMTP_USER"), ", ".join(to)
@@ -112,6 +130,17 @@ def main():
         print(f"Notification sent to {', '.join(to)}: {subject}")
     except Exception as e:   # a failed email must never hide or fail the data load
         print(f"WARNING: notification email failed: {e}")
+
+
+def main():
+    s = load_summary()
+    subject, text, body = compose(s)
+    to = recipients(s["status"] == "success")
+    if "--dry-run" in sys.argv:
+        print("To:", to or "(none configured)", "\nSubject:", subject, "\n\n" + text)
+        return
+    send_email(subject, text, body, to)
+    send_webhook(subject, text + (f"\nRun log: {E('RUN_URL')}" if E("RUN_URL") and "Run log:" not in text else ""))
 
 
 if __name__ == "__main__":
