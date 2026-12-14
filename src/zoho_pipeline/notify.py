@@ -8,6 +8,7 @@ Env:
   NOTIFY_FAILURE_TO   comma-separated recipients for failed runs
   NOTIFY_TO           fallback for either of the two above
   NOTIFY_WEBHOOK_URL  optional Teams (Workflows) or Slack webhook; gets the same summary as a channel message
+  NOTIFY_SNOWFLAKE=1  also have Snowflake send the email (CALL ZOHO_NOTIFY, see sql/05_email_notify.sql); needs SF_* login vars
   RUN_URL             link to the GitHub Actions run (set by the workflow)
   JOB_STATUS          job status from the workflow (success / failure / cancelled)
   python notify.py --dry-run   prints the email instead of sending it
@@ -108,6 +109,24 @@ def send_webhook(subject, text):
         print(f"WARNING: channel message failed: {e}")
 
 
+def send_snowflake(status, subject, body):
+    """Have Snowflake send the email: CALL ZOHO_NOTIFY (recipients come from the ZOHO_NOTIFY_RECIPIENTS table)."""
+    if E("NOTIFY_SNOWFLAKE") != "1":
+        return
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from load import connect
+        con = connect()
+        cur = con.cursor()
+        cur.execute("USE ROLE " + E("SF_ROLE", "DATA_ENGINEER"))
+        cur.execute("CALL METRO_BRONZE_DB.ZOHO_DESK.ZOHO_NOTIFY(%s, %s, %s)",
+                    ("success" if status == "success" else "failure", subject, f"<html><body>{body}</body></html>"))
+        print("Snowflake email:", cur.fetchone()[0])
+        con.close()
+    except Exception as e:   # never fail the data load because of a notification
+        print(f"WARNING: Snowflake email failed: {e}")
+
+
 def send_email(subject, text, body, to):
     if not (E("SMTP_HOST") and to):
         print(f"Email not sent: SMTP_HOST or recipients not configured. Subject would be: {subject}")
@@ -140,6 +159,7 @@ def main():
         print("To:", to or "(none configured)", "\nSubject:", subject, "\n\n" + text)
         return
     send_email(subject, text, body, to)
+    send_snowflake(s["status"], subject, body)
     send_webhook(subject, text + (f"\nRun log: {E('RUN_URL')}" if E("RUN_URL") and "Run log:" not in text else ""))
 
 

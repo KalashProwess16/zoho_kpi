@@ -47,3 +47,9 @@ jobs:
           NOTIFY_FAILURE_TO: ${{ secrets.NOTIFY_FAILURE_TO }}
           NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
           NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          NOTIFY_SNOWFLAKE: "1"
+          SF_ACCOUNT: ZFWHITR-MC64001
+          SF_USER: ${{ secrets.SF_USER }}
+          SF_ROLE: DATA_ENGINEER
+          SF_WAREHOUSE: WH_DATA_ENGINEER
+          SF_PRIVATE_KEY: ${{ secrets.SF_PRIVATE_KEY }}
