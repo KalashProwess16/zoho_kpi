@@ -31,3 +31,18 @@ jobs:
           SF_ROLE: DATA_ENGINEER
           SF_WAREHOUSE: WH_DATA_ENGINEER
           SF_PRIVATE_KEY: ${{ secrets.SF_PRIVATE_KEY }}
+
+      - name: Send result email (counts loaded / missed, or the failed step)
+        if: always()
+        run: python src/zoho_pipeline/notify.py
+        env:
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          NOTIFY_SUCCESS_TO: ${{ secrets.NOTIFY_SUCCESS_TO }}
+          NOTIFY_FAILURE_TO: ${{ secrets.NOTIFY_FAILURE_TO }}
+          NOTIFY_TO: ${{ secrets.NOTIFY_TO }}

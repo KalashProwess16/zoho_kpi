@@ -10,3 +10,5 @@ bronze/
 
 *.p8
 bronze/
+
+run_summary.json

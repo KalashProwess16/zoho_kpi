@@ -9,7 +9,8 @@ SF_TOKEN (programmatic access token), SF_PASSWORD, else browser SSO (externalbro
 Usage: python load.py [run_dir] [--no-silver] [--prune]
   --prune  full refresh: after loading, delete bronze rows that were not in this run (removed in Zoho).
 """
-import os, re, sys
+import json, os, re, sys
+from datetime import datetime, timezone
 from pathlib import Path
 import snowflake.connector
 from dotenv import load_dotenv
@@ -45,6 +46,8 @@ def connect():
 
 
 def load_bronze(cur, run_dir, prune=False):
+    results = {}   # per source: rows merged, removed, bronze total (for the run report)
+
     def put(folder, stage):
         cur.execute(f"REMOVE {stage}")   # stage holds only this run's files
         # quotes needed: the project path may contain spaces
@@ -77,9 +80,14 @@ def load_bronze(cur, run_dir, prune=False):
                  VALUES (s.ID, s.MODIFIED_TIME_UTC, s.RAW, s._SOURCE_REPORT, s._SOURCE_FILE)""")
         ins, upd = cur.fetchone()
         print(f"bronze {table}: {ins} inserted, {upd} updated")
+        removed = 0
         if prune and ins + upd > 0:   # full refresh: rows not touched by this run no longer exist in Zoho
             cur.execute(f"DELETE FROM {table} WHERE _INGESTED_AT < %s", (started,))
-            print(f"bronze {table}: {cur.fetchone()[0]} removed (no longer in Zoho)")
+            removed = cur.fetchone()[0]
+            print(f"bronze {table}: {removed} removed (no longer in Zoho)")
+        cur.execute(f"SELECT COUNT(*) FROM {table}")
+        results[name] = {"table": table, "inserted": ins, "updated": upd, "removed": removed,
+                         "bronze_total": cur.fetchone()[0]}
         cur.execute(f"REMOVE {stage}")
 
         fd = run_dir / f"{name}_field_defs"
@@ -93,6 +101,7 @@ def load_bronze(cur, run_dir, prune=False):
                              METADATA$FILENAME FROM {fstage})
                 FILE_FORMAT = (FORMAT_NAME = FF_JSONL)""")
             cur.execute(f"REMOVE {fstage}")
+    return results
 
 
 def refresh_silver(cur):
@@ -104,13 +113,64 @@ def refresh_silver(cur):
     print(f"silver refreshed ({len(stmts)} statements)")
 
 
+SUMMARY_PATH = ROOT / "run_summary.json"   # read by notify.py; run.py rewrites it on failure
+
+SILVER_COUNTS = ["DIM_LOCATIONS", "DIM_USERS", "DIM_INSPECTION_QUESTIONS", "FACT_SITE_INSPECTIONS", "FACT_SITE_INSPECTION_ITEMS"]
+
+
+def build_summary(cur, run_dir, bronze):
+    """Fetched (from Zoho) vs loaded (into bronze) vs missed, plus silver row counts and data-quality checks."""
+    ext_file = run_dir / "_extract_summary.json"
+    ext = json.loads(ext_file.read_text(encoding="utf-8")) if ext_file.exists() else {}
+    sources = {}
+    for name, b in bronze.items():
+        fetched = ext.get(name, {}).get("fetched")
+        loaded = b["inserted"] + b["updated"]
+        sources[name] = {**b, "fetched": fetched, "loaded": loaded,
+                         "missed": None if fetched is None else fetched - loaded}
+    silver = {}
+    for t in SILVER_COUNTS:
+        cur.execute(f"SELECT COUNT(*) FROM METRO_SILVER_DB.ZOHO_DESK.{t}")
+        silver[t] = cur.fetchone()[0]
+    cur.execute("""SELECT COUNT_IF(SCORE_PCT IS NULL),
+                          COUNT_IF(LOCATION_REF_ID NOT IN (SELECT ID FROM METRO_SILVER_DB.ZOHO_DESK.DIM_LOCATIONS)),
+                          MAX(INSPECTION_DATE_TIME_UTC)
+                   FROM METRO_SILVER_DB.ZOHO_DESK.FACT_SITE_INSPECTIONS""")
+    no_score, no_store, latest = cur.fetchone()
+    checks = {"inspections_without_score": no_score, "inspections_without_store": no_store,
+              "latest_inspection_utc": str(latest)}
+    bronze_insp = bronze.get("site_inspections", {}).get("bronze_total")
+    if bronze_insp is not None:
+        checks["bronze_vs_silver_inspections_gap"] = bronze_insp - silver["FACT_SITE_INSPECTIONS"]
+    return {"status": "success", "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "sources": sources, "silver": silver, "checks": checks}
+
+
+def write_summary(summary):
+    SUMMARY_PATH.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+    for name, s in summary.get("sources", {}).items():
+        print(f"{name}: fetched {s['fetched']}, loaded {s['loaded']}, missed {s['missed']}, removed {s['removed']}, bronze total {s['bronze_total']}")
+    print("silver:", summary.get("silver"))
+    print("checks:", summary.get("checks"))
+    out = os.environ.get("GITHUB_STEP_SUMMARY")
+    if out:
+        lines = ["### Zoho load - counts", "| Source | Fetched | Loaded | Missed | Removed | Bronze total |", "|---|---|---|---|---|---|"]
+        for name, s in summary.get("sources", {}).items():
+            lines.append(f"| {name} | {s['fetched']} | {s['loaded']} | {s['missed']} | {s['removed']} | {s['bronze_total']} |")
+        lines += ["", "| Silver table | Rows |", "|---|---|"] + [f"| {k} | {v} |" for k, v in summary["silver"].items()]
+        with open(out, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    run_dir = Path(args[0]) if args else ROOT / "bronze"
     con = connect()
     cur = con.cursor()
     cur.execute("SELECT CURRENT_ROLE(), CURRENT_DATABASE(), CURRENT_SCHEMA()")
     print("Connected as:", cur.fetchone())
-    load_bronze(cur, Path(args[0]) if args else ROOT / "bronze", prune="--prune" in sys.argv)
+    bronze = load_bronze(cur, run_dir, prune="--prune" in sys.argv)
     if "--no-silver" not in sys.argv:
         refresh_silver(cur)
+    write_summary(build_summary(cur, run_dir, bronze))
     con.close()

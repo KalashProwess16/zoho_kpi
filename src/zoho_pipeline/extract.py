@@ -133,6 +133,7 @@ def main():
     z, run = Zoho(), datetime.now(timezone.utc)
     stamp = run.strftime("%Y%m%dT%H%M%SZ")
     out = Path(a.out)
+    summary = {}   # per-source counts, read by load.py for the run report / notification
 
     for name, (report, form, dt_fields, drop) in SOURCES.items():
         if a.only and a.only != name:
@@ -162,6 +163,10 @@ def main():
         for k, c in missing.items():
             if n and c:
                 print(f"  WARNING: {k} missing from {c} of {n} records in {report} - ask client to add it to the report")
+        summary[name] = {"report": report, "fetched": n, "field_defs": len(defs), "missing_fields": missing}
+
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "_extract_summary.json").write_text(json.dumps(summary), encoding="utf-8")
 
 
 if __name__ == "__main__":
