@@ -43,34 +43,45 @@ CREATE TABLE IF NOT EXISTS ZOHO_RUN_LOG (
     DETAIL     STRING
 );
 
--- 4) The procedure: picks recipients by status, sends the email, logs the result
+-- 4) The procedure: picks recipients by status, sends one email per person, logs each result.
+--    One bad address (not allowed / not verified) no longer blocks the others.
 CREATE OR REPLACE PROCEDURE ZOHO_NOTIFY(STATUS STRING, SUBJECT STRING, BODY_HTML STRING)
 RETURNS STRING
 LANGUAGE SQL
 AS
 $$
 DECLARE
-  to_list STRING;
+  c CURSOR FOR
+    SELECT EMAIL FROM METRO_BRONZE_DB.ZOHO_DESK.ZOHO_NOTIFY_RECIPIENTS
+    WHERE ACTIVE AND IFF(? = 'success', ON_SUCCESS, ON_FAILURE);
+  n_sent INTEGER DEFAULT 0;
+  n_failed INTEGER DEFAULT 0;
+  n_total INTEGER DEFAULT 0;
+  v_email STRING;
 BEGIN
-  SELECT LISTAGG(EMAIL, ',') INTO :to_list
-  FROM METRO_BRONZE_DB.ZOHO_DESK.ZOHO_NOTIFY_RECIPIENTS
-  WHERE ACTIVE AND IFF(:STATUS = 'success', ON_SUCCESS, ON_FAILURE);
+  OPEN c USING (STATUS);
+  FOR r IN c DO
+    n_total := n_total + 1;
+    v_email := r.EMAIL;
+    BEGIN
+      CALL SYSTEM$SEND_EMAIL('ZOHO_EMAIL_INT', :v_email, :SUBJECT, :BODY_HTML, 'text/html');
+      n_sent := n_sent + 1;
+      INSERT INTO METRO_BRONZE_DB.ZOHO_DESK.ZOHO_RUN_LOG (STATUS, SUBJECT, RECIPIENTS, EMAIL_SENT, DETAIL)
+        VALUES (:STATUS, :SUBJECT, :v_email, TRUE, NULL);
+    EXCEPTION
+      WHEN OTHER THEN
+        n_failed := n_failed + 1;
+        INSERT INTO METRO_BRONZE_DB.ZOHO_DESK.ZOHO_RUN_LOG (STATUS, SUBJECT, RECIPIENTS, EMAIL_SENT, DETAIL)
+          VALUES (:STATUS, :SUBJECT, :v_email, FALSE, :SQLERRM);
+    END;
+  END FOR;
 
-  IF (:to_list IS NULL) THEN
+  IF (n_total = 0) THEN
     INSERT INTO METRO_BRONZE_DB.ZOHO_DESK.ZOHO_RUN_LOG (STATUS, SUBJECT, RECIPIENTS, EMAIL_SENT, DETAIL)
       VALUES (:STATUS, :SUBJECT, NULL, FALSE, 'no active recipients for this status');
     RETURN 'no recipients';
   END IF;
-
-  CALL SYSTEM$SEND_EMAIL('ZOHO_EMAIL_INT', :to_list, :SUBJECT, :BODY_HTML, 'text/html');
-  INSERT INTO METRO_BRONZE_DB.ZOHO_DESK.ZOHO_RUN_LOG (STATUS, SUBJECT, RECIPIENTS, EMAIL_SENT, DETAIL)
-    VALUES (:STATUS, :SUBJECT, :to_list, TRUE, NULL);
-  RETURN 'sent to ' || :to_list;
-EXCEPTION
-  WHEN OTHER THEN
-    INSERT INTO METRO_BRONZE_DB.ZOHO_DESK.ZOHO_RUN_LOG (STATUS, SUBJECT, RECIPIENTS, EMAIL_SENT, DETAIL)
-      VALUES (:STATUS, :SUBJECT, :to_list, FALSE, :SQLERRM);
-    RETURN 'email failed: ' || :SQLERRM;
+  RETURN 'sent ' || n_sent || ' of ' || n_total || IFF(n_failed > 0, ' (' || n_failed || ' failed, see ZOHO_RUN_LOG)', '');
 END;
 $$;
 
