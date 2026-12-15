@@ -8,7 +8,7 @@ Add --no-silver to load.py directly if you only want bronze.
 Writes run_summary.json in the project root (counts on success, the failed step on failure).
 notify.py turns that file into the email.
 """
-import json, shutil, subprocess, sys
+import json, os, shutil, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,9 +36,17 @@ def step(name, cmd):
         sys.exit(p.returncode)
 
 
+if os.environ.get("SIMULATE_FAILURE", "").lower() == "true":
+    # Test switch (workflow "Run workflow" > simulate_failure): fail before touching any data, to test the failure email.
+    summary_path.write_text(json.dumps({
+        "status": "failure", "failed_step": "simulated failure (test run - no data was changed)",
+        "error": "SIMULATE_FAILURE was set on this run to test the failure notification.",
+        "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}, indent=2), encoding="utf-8")
+    sys.exit("Simulated failure (SIMULATE_FAILURE=true)")
+
 step("extract (Zoho)", [sys.executable, str(here / "extract.py"), "--out", str(run_dir), *extra])
 full = "--since" not in extra and "--max-pages" not in extra and "--only" not in extra
 step("load (Snowflake bronze/silver)",
      [sys.executable, str(here / "load.py"), str(run_dir), *(["--prune"] if full else [])])
 shutil.rmtree(run_dir)   # loaded successfully; remove the local copy
-print("Done.")
+print("---------------Done.---------------")

@@ -11,7 +11,7 @@ USE SCHEMA METRO_BRONZE_DB.ZOHO_DESK;
 CREATE NOTIFICATION INTEGRATION IF NOT EXISTS ZOHO_EMAIL_INT
   TYPE = EMAIL
   ENABLED = TRUE
-  ALLOWED_RECIPIENTS = ('kalash.shah@prowessconsulting.com');
+  ALLOWED_RECIPIENTS = ('kalash.shah@prowessconsulting.com', 'ronish.shah@prowessconsulting.com');
 
 -- To allow more people, list everyone (this replaces the list):
 -- ALTER NOTIFICATION INTEGRATION ZOHO_EMAIL_INT SET ALLOWED_RECIPIENTS = ('a@x.com', 'b@x.com');

@@ -3,7 +3,12 @@ name: Zoho daily full load
 on:
   schedule:
     - cron: "0 13 * * *"      # 13:00 UTC = 06:00 MST (UTC-7, fixed; see README for daylight saving)
-  workflow_dispatch: {}        # "Run workflow" button for manual runs
+  workflow_dispatch:           # "Run workflow" button for manual runs
+    inputs:
+      simulate_failure:
+        description: "Test the FAILURE email: stop before loading anything (no data is changed)"
+        type: boolean
+        default: false
 
 concurrency:
   group: zoho-load
@@ -23,6 +28,7 @@ jobs:
       - name: Zoho -> bronze -> silver (full load)
         run: python src/zoho_pipeline/run.py
         env:
+          SIMULATE_FAILURE: ${{ github.event.inputs.simulate_failure }}
           ZOHO_CLIENT_ID: ${{ secrets.ZOHO_CLIENT_ID }}
           ZOHO_CLIENT_SECRET: ${{ secrets.ZOHO_CLIENT_SECRET }}
           ZOHO_REFRESH_TOKEN: ${{ secrets.ZOHO_REFRESH_TOKEN }}

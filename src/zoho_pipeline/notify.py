@@ -13,7 +13,9 @@ Env:
   JOB_STATUS          job status from the workflow (success / failure / cancelled)
   python notify.py --dry-run   prints the email instead of sending it
 """
-import html, json, os, smtplib, sys
+import json, os, smtplib, sys
+from datetime import datetime, timezone
+from html import escape
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -32,53 +34,131 @@ def load_summary():
     return s
 
 
-def table(headers, rows):
-    th = "".join(f"<th style='text-align:left;padding:4px 12px;border-bottom:1px solid #ccc'>{h}</th>" for h in headers)
-    body = "".join("<tr>" + "".join(f"<td style='padding:4px 12px'>{html.escape(str(c))}</td>" for c in r) + "</tr>" for r in rows)
-    return f"<table style='border-collapse:collapse;font-family:Segoe UI,Arial;font-size:13px'><tr>{th}</tr>{body}</table>"
+# ------------------------------------------------------------ HTML email (same theme as the Mystery Shopper pipeline) ----
+GREEN, AMBER, RED, GREY = "#1e7e34", "#b26a00", "#b3261e", "#5f6368"
+BANNER = {  # status -> (text colour, background)
+    "SUCCESS": (GREEN, "#e6f4ea"),
+    "WARN": (AMBER, "#fff4e0"),
+    "FAILED": (RED, "#fdecea"),
+}
+TH = "padding:8px 10px;background:#f1f3f4;border-bottom:2px solid #d0d4d9;font-size:12px;color:#444;text-align:{a};"
+TD = "padding:8px 10px;border-bottom:1px solid #e3e6ea;font-size:13px;color:#202124;text-align:{a};"
+SOURCE_NAMES = {"site_inspections": ("Site Inspections", "Site_Inspections_Report"),
+                "locations": ("Locations", "All_Locations_List"),
+                "users": ("Users", "All_Users_List")}
+
+
+def _table(headers, rows, aligns):
+    """rows hold ready-made HTML (already escaped)."""
+    head = "".join(f'<th style="{TH.format(a=a)}">{h}</th>' for h, a in zip(headers, aligns))
+    body = "".join("<tr>" + "".join(f'<td style="{TD.format(a=a)}">{c}</td>' for c, a in zip(row, aligns)) + "</tr>" for row in rows)
+    return ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'style="border-collapse:collapse;border:1px solid #e3e6ea;"><tr>{head}</tr>{body}</table>')
+
+
+def _section(title, inner):
+    return f'<h3 style="margin:26px 0 8px;font-size:15px;color:#202124;">{escape(title)}</h3>{inner}'
+
+
+def _stat(label, value, color="#202124"):
+    return (f'<td align="center" style="padding:14px 6px;border:1px solid #e3e6ea;background:#fafbfc;">'
+            f'<div style="font-size:24px;font-weight:bold;color:{color};">{value}</div>'
+            f'<div style="font-size:12px;color:{GREY};margin-top:2px;">{escape(label)}</div></td>')
+
+
+def _finished(s):
+    try:
+        t = datetime.fromisoformat(str(s["finished_utc"]).replace("Z", "+00:00"))
+    except Exception:
+        t = datetime.now(timezone.utc)
+    return t.astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC"), t.astimezone(timezone.utc).strftime("%Y-%m-%d")
 
 
 def compose(s):
+    """Return (subject, plain text, html) in the same layout as the Mystery Shopper pipeline email."""
     url = E("RUN_URL")
+    finished, day = _finished(s)
     ok = s["status"] == "success"
+    parts, text = [], []
     if ok:
         src = s["sources"]
-        names = {"site_inspections": "inspections", "locations": "locations", "users": "users"}
-        loaded = ", ".join(f"{v['loaded']} {names.get(k, k)}" for k, v in src.items())
-        missed = sum(v["missed"] or 0 for v in src.values())
-        subject = f"[Zoho load] SUCCESS - {loaded}, {missed} missed"
-        rows = [(names.get(k, k), v["fetched"], v["loaded"], v["missed"], v["removed"], v["bronze_total"]) for k, v in src.items()]
         c = s["checks"]
-        notes = []
+        missed = sum(int(v["missed"] or 0) for v in src.values())
+        loaded = sum(int(v["loaded"]) for v in src.values())
+        problems = []
         if missed:
-            notes.append(f"{missed} record(s) fetched from Zoho did not land in bronze (no ID, duplicate ID, or rejected rows).")
+            problems.append(f"{missed} record(s) fetched from Zoho did not land in bronze (no ID, duplicate ID, or rejected rows).")
         if c.get("inspections_without_score"):
-            notes.append(f"{c['inspections_without_score']} inspection(s) have no score in silver.")
+            problems.append(f"{c['inspections_without_score']} inspection(s) have no score in silver.")
         if c.get("inspections_without_store"):
-            notes.append(f"{c['inspections_without_store']} inspection(s) do not match a store in DIM_LOCATIONS.")
+            problems.append(f"{c['inspections_without_store']} inspection(s) do not match a store in DIM_LOCATIONS.")
         if c.get("bronze_vs_silver_inspections_gap"):
-            notes.append(f"Silver has {c['bronze_vs_silver_inspections_gap']} fewer inspections than bronze.")
-        if not notes:
-            notes.append("No data issues found.")
-        h = (f"<p><b>Zoho daily load succeeded</b> ({s['finished_utc']} UTC)</p>"
-             + table(["Source", "Fetched from Zoho", "Loaded to bronze", "Missed", "Removed (deleted in Zoho)", "Bronze total"], rows)
-             + "<p><b>Silver tables</b></p>" + table(["Table", "Rows"], list(s["silver"].items()))
-             + f"<p>Latest inspection: {html.escape(c['latest_inspection_utc'])} UTC</p>"
-             + "<p><b>Checks</b></p><ul>" + "".join(f"<li>{html.escape(n)}</li>" for n in notes) + "</ul>")
-        t = [f"Zoho daily load succeeded ({s['finished_utc']} UTC)"] + [
-            f"- {names.get(k, k)}: fetched {v['fetched']}, loaded {v['loaded']}, missed {v['missed']}, removed {v['removed']}, bronze total {v['bronze_total']}"
-            for k, v in src.items()] + ["Silver: " + ", ".join(f"{k} {v}" for k, v in s["silver"].items())] + [f"* {n}" for n in notes]
+            problems.append(f"Silver has {c['bronze_vs_silver_inspections_gap']} fewer inspections than bronze.")
+        kind, label, subj_status = ("WARN", "SUCCESS - some records were missed or need attention", "SUCCESS (some rows missed)") if problems \
+            else ("SUCCESS", "SUCCESS", "SUCCESS")
     else:
-        subject = f"[Zoho load] FAILED at step: {s.get('failed_step')}"
-        err = s.get("error", "")
-        h = (f"<p><b>Zoho daily load FAILED</b> at step: {html.escape(str(s.get('failed_step')))}</p>"
-             "<p>No new data was loaded, and silver was not refreshed. Yesterday's data is still in place.</p>"
-             + (f"<pre style='background:#f6f6f6;padding:8px'>{html.escape(err)}</pre>" if err else ""))
-        t = [f"Zoho daily load FAILED at step: {s.get('failed_step')}", "No new data was loaded. Yesterday's data is still in place.", err]
+        src, c, problems = {}, {}, []
+        missed = loaded = 0
+        kind, label, subj_status = "FAILED", "FAILED", "FAILED"
+    fg, bg = BANNER[kind]
+    subject = f"[{subj_status}] Zoho pipeline - {day}"
+
+    parts.append(
+        f'<div style="background:{bg};border-left:6px solid {fg};padding:16px 20px;">'
+        f'<div style="font-size:12px;letter-spacing:1px;color:{GREY};">METRO EXPRESS</div>'
+        f'<div style="font-size:22px;font-weight:bold;color:#202124;margin:2px 0;">Zoho Pipeline</div>'
+        f'<div style="font-size:16px;font-weight:bold;color:{fg};">{escape(label)}</div>'
+        f'<div style="font-size:12px;color:{GREY};margin-top:4px;">Finished {escape(finished)}</div></div>')
+    text += [f"Zoho pipeline: {subj_status}", f"Finished: {finished}", ""]
+
+    if ok:
+        parts.append(
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="8" style="border-collapse:separate;margin-top:14px;"><tr>'
+            + _stat("Sources processed", len(src)) + _stat("Rows loaded", f"{loaded:,}", GREEN)
+            + _stat("Rows missed", f"{missed:,}", AMBER if missed else "#202124") + _stat("Sources failed", 0)
+            + "</tr></table>")
+        rows = []
+        for k, v in src.items():
+            name, report = SOURCE_NAMES.get(k, (k, ""))
+            bad = int(v["missed"] or 0)
+            rows.append([f"<b>{escape(name)}</b><div style=\"font-size:11px;color:{GREY};word-break:break-all;\">{escape(report)}</div>",
+                         f'<span style="color:{AMBER if bad else GREEN};font-weight:bold;">{"Loaded with missed rows" if bad else "Loaded"}</span>',
+                         f"{int(v['fetched'] or 0):,}", f"{int(v['loaded']):,}",
+                         f'<span style="color:{AMBER if bad else "#202124"};">{bad:,}</span>',
+                         f"{int(v['removed']):,}", f"{int(v['bronze_total']):,}"])
+            text.append(f"  {name}: fetched {v['fetched']}, loaded {v['loaded']}, missed {v['missed']}, removed {v['removed']}, bronze total {v['bronze_total']}")
+        parts.append(_section("Bronze load - per source", _table(
+            ["Source", "Status", "Fetched", "Loaded", "Missed", "Removed*", "Bronze total"], rows,
+            ["left", "left", "right", "right", "right", "right", "right"])))
+        parts.append(f'<p style="font-size:12px;color:{GREY};margin:6px 0 0;">*Removed = records deleted in Zoho and removed from bronze.</p>')
+
+        rows = [[escape(k.replace("_", " ").title()), "Full", f"{int(n):,}"] for k, n in s["silver"].items()]
+        parts.append(_section("Silver build", _table(["Table", "Load", "Rows"], rows, ["left", "left", "right"])))
+        text += ["", "Silver: " + ", ".join(f"{k} {n}" for k, n in s["silver"].items())]
+
+        items = "".join(
+            f'<p style="font-size:13px;margin:4px 0;color:{AMBER};">&#9888; {escape(p)}</p>' for p in problems) if problems else \
+            f'<p style="font-size:13px;margin:4px 0;color:{GREEN};">&#10003; No data issues found.</p>'
+        items += f'<p style="font-size:12px;color:{GREY};margin:6px 0 0;">Latest inspection in silver: {escape(str(c.get("latest_inspection_utc")))} UTC</p>'
+        parts.append(_section("Checks", items))
+        text += [""] + ([f"* {p}" for p in problems] or ["No data issues found."])
+    else:
+        step = str(s.get("failed_step") or "unknown")
+        err = str(s.get("error") or "")
+        inner = (f'<p style="font-size:13px;color:{RED};"><b>Failed step</b>: {escape(step)}</p>'
+                 "<p style=\"font-size:13px;\">No new data was loaded and silver was not refreshed, so yesterday's data is still in place.</p>"
+                 + (f'<pre style="background:#f6f8fa;padding:10px;font-size:11px;white-space:pre-wrap;border:1px solid #e3e6ea;">{escape(err[-2000:])}</pre>' if err else ""))
+        parts.append(_section("Error", inner))
+        text += [f"Failed step: {step}", "No new data was loaded. Yesterday's data is still in place.", err]
+
     if url:
-        h += f"<p><a href='{url}'>Open the run log</a></p>"
-        t.append(f"Run log: {url}")
-    return subject, "\n".join(t), h
+        parts.append(f'<p style="font-size:12px;color:{GREY};margin-top:20px;">Run log: <a href="{escape(url)}" style="color:#1a73e8;">{escape(url)}</a></p>')
+        text.append(f"Run log: {url}")
+    parts.append(f'<p style="font-size:11px;color:{GREY};margin-top:24px;border-top:1px solid #e3e6ea;padding-top:10px;">'
+                 "Automated message from the Zoho pipeline.</p>")
+    h = ('<div style="padding:16px;background:#ffffff;font-family:Segoe UI,Arial,sans-serif;color:#202124;">'
+         '<div style="max-width:760px;margin:0 auto;">' + "".join(parts) + "</div></div>")
+    return subject, "\n".join(text), h
 
 
 def recipients(ok):
@@ -155,6 +235,11 @@ def main():
     s = load_summary()
     subject, text, body = compose(s)
     to = recipients(s["status"] == "success")
+    if "--preview" in sys.argv:   # write the email body to an HTML file to look at it in a browser
+        out = Path(sys.argv[sys.argv.index("--preview") + 1])
+        out.write_text(f"<html><body style='margin:0'>{body}</body></html>", encoding="utf-8")
+        print("Preview written to", out)
+        return
     if "--dry-run" in sys.argv:
         print("To:", to or "(none configured)", "\nSubject:", subject, "\n\n" + text)
         return
