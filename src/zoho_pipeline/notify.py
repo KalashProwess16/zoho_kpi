@@ -207,28 +207,28 @@ def send_snowflake(status, subject, body):
         print(f"WARNING: Snowflake email failed: {e}")
 
 
-def send_email(subject, text, body, to):
-    if not (E("SMTP_HOST") and to):
-        print(f"Email not sent: SMTP_HOST or recipients not configured. Subject would be: {subject}")
-        return
-    msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = subject, E("SMTP_FROM") or E("SMTP_USER"), ", ".join(to)
-    msg.set_content(text)
-    msg.add_alternative(f"<html><body>{body}</body></html>", subtype="html")
-    port = int(E("SMTP_PORT", "587"))
-    try:
-        if port == 465:
-            srv = smtplib.SMTP_SSL(E("SMTP_HOST"), port, timeout=30)
-        else:
-            srv = smtplib.SMTP(E("SMTP_HOST"), port, timeout=30)
-            srv.starttls()
-        if E("SMTP_USER"):
-            srv.login(E("SMTP_USER"), E("SMTP_PASSWORD"))
-        srv.send_message(msg)
-        srv.quit()
-        print(f"Notification sent to {', '.join(to)}: {subject}")
-    except Exception as e:   # a failed email must never hide or fail the data load
-        print(f"WARNING: notification email failed: {e}")
+# def send_email(subject, text, body, to):
+#     if not (E("SMTP_HOST") and to):
+#         print(f"Email not sent: SMTP_HOST or recipients not configured. Subject would be: {subject}")
+#         return
+#     msg = EmailMessage()
+#     msg["Subject"], msg["From"], msg["To"] = subject, E("SMTP_FROM") or E("SMTP_USER"), ", ".join(to)
+#     msg.set_content(text)
+#     msg.add_alternative(f"<html><body>{body}</body></html>", subtype="html")
+#     port = int(E("SMTP_PORT", "587"))
+#     try:
+#         if port == 465:
+#             srv = smtplib.SMTP_SSL(E("SMTP_HOST"), port, timeout=30)
+#         else:
+#             srv = smtplib.SMTP(E("SMTP_HOST"), port, timeout=30)
+#             srv.starttls()
+#         if E("SMTP_USER"):
+#             srv.login(E("SMTP_USER"), E("SMTP_PASSWORD"))
+#         srv.send_message(msg)
+#         srv.quit()
+#         print(f"Notification sent to {', '.join(to)}: {subject}")
+#     except Exception as e:   # a failed email must never hide or fail the data load
+#         print(f"WARNING: notification email failed: {e}")
 
 
 def main():
